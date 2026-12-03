@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "media-manifest"
+version = "1.0.0"
+description = "Build, verify and summarise SHA-256 manifests of local media files."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "Khaled Soliman" }]
+keywords = ["sha256", "checksum", "manifest", "media", "cli"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "License :: OSI Approved :: MIT License",
+  "Environment :: Console",
+  "Topic :: Multimedia",
+]
+
+[project.scripts]
+media-manifest = "media_manifest:main"
+
+[tool.setuptools]
+py-modules = ["media_manifest"]
