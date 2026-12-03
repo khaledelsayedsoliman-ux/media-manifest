@@ -2,6 +2,10 @@ import hashlib
 from pathlib import Path
 import tempfile
 import unittest
+import contextlib
+import io
+import json
+import media_manifest as mm
 from media_manifest import build_manifest
 
 class ManifestTests(unittest.TestCase):
@@ -44,6 +48,159 @@ class ManifestTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             with self.assertRaises(ValueError):
                 build_manifest(Path(folder) / 'missing')
+
+
+
+def run_cli(*args):
+    out = io.StringIO()
+    err = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            code = mm.main(list(map(str, args)))
+        except SystemExit as exit_:
+            code = exit_.code
+    return code, out.getvalue(), err.getvalue()
+
+
+def make_folder(root, files):
+    for name, data in files.items():
+        target = Path(root) / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+
+
+class ExtensionTests(unittest.TestCase):
+    def test_normalize_adds_dot_and_lowercases(self):
+        result = mm.normalize_extensions(['M4A, .FLAC', ' '])
+        self.assertIn('.m4a', result)
+        self.assertIn('.flac', result)
+        self.assertTrue(mm.MEDIA_EXTENSIONS <= result)
+
+    def test_extra_extension_is_included(self):
+        with tempfile.TemporaryDirectory() as folder:
+            make_folder(folder, {'song.flac': b'x', 'clip.mp4': b'y'})
+            self.assertEqual(build_manifest(Path(folder))['file_count'], 1)
+            both = build_manifest(Path(folder), mm.normalize_extensions(['flac']))
+            self.assertEqual(both['file_count'], 2)
+
+
+class CompareTests(unittest.TestCase):
+    def test_added_removed_changed_unchanged(self):
+        with tempfile.TemporaryDirectory() as before, tempfile.TemporaryDirectory() as after:
+            make_folder(before, {'same.mp4': b'1', 'edit.wav': b'a', 'gone.png': b'g'})
+            make_folder(after, {'same.mp4': b'1', 'edit.wav': b'b', 'new.jpg': b'n'})
+            diff = mm.compare_manifests(build_manifest(Path(before)), build_manifest(Path(after)))
+            self.assertEqual(diff['added'], ['new.jpg'])
+            self.assertEqual(diff['removed'], ['gone.png'])
+            self.assertEqual(diff['changed'], ['edit.wav'])
+            self.assertEqual(diff['unchanged'], ['same.mp4'])
+
+    def test_identical_folders_have_no_differences(self):
+        with tempfile.TemporaryDirectory() as folder:
+            make_folder(folder, {'a.mp3': b'1'})
+            manifest = build_manifest(Path(folder))
+            diff = mm.compare_manifests(manifest, manifest)
+            self.assertEqual((diff['added'], diff['removed'], diff['changed']), ([], [], []))
+
+
+class LoadTests(unittest.TestCase):
+    def test_roundtrip(self):
+        with tempfile.TemporaryDirectory() as folder:
+            make_folder(folder, {'a.mp3': b'1'})
+            saved = Path(folder) / 'saved.json'
+            saved.write_text(json.dumps(build_manifest(Path(folder))))
+            self.assertEqual(mm.load_manifest(saved)['file_count'], 1)
+
+    def test_rejects_bad_json_and_bad_shape(self):
+        with tempfile.TemporaryDirectory() as folder:
+            bad = Path(folder) / 'bad.json'
+            bad.write_text('{not json')
+            with self.assertRaises(ValueError):
+                mm.load_manifest(bad)
+            bad.write_text(json.dumps({'schema_version': 2, 'files': []}))
+            with self.assertRaises(ValueError):
+                mm.load_manifest(bad)
+            bad.write_text(json.dumps({'schema_version': 1, 'files': [{'path': 'a'}]}))
+            with self.assertRaises(ValueError):
+                mm.load_manifest(bad)
+
+
+class ReportTests(unittest.TestCase):
+    def test_format_size(self):
+        self.assertEqual(mm.format_size(5), '5 B')
+        self.assertEqual(mm.format_size(2048), '2.0 KB')
+        self.assertEqual(mm.format_size(3 * 1024 * 1024), '3.0 MB')
+
+    def test_report_lists_types_and_largest(self):
+        with tempfile.TemporaryDirectory() as folder:
+            make_folder(folder, {'a.mp4': b'x' * 3000, 'b.mp4': b'x' * 10, 'c.wav': b'x' * 20})
+            text = mm.format_report(build_manifest(Path(folder)))
+            self.assertIn('Files: 3', text)
+            self.assertIn('.mp4', text)
+            self.assertIn('.wav', text)
+            self.assertIn('a.mp4', text.split('Largest:')[1].splitlines()[1])
+
+    def test_report_for_empty_folder(self):
+        with tempfile.TemporaryDirectory() as folder:
+            text = mm.format_report(build_manifest(Path(folder)))
+            self.assertEqual(text.splitlines()[0], 'Files: 0')
+
+
+class CliTests(unittest.TestCase):
+    def test_default_prints_json(self):
+        with tempfile.TemporaryDirectory() as folder:
+            make_folder(folder, {'a.mp3': b'1'})
+            code, out, _ = run_cli(folder)
+            self.assertEqual(code, 0)
+            self.assertEqual(json.loads(out)['file_count'], 1)
+
+    def test_report_flag(self):
+        with tempfile.TemporaryDirectory() as folder:
+            make_folder(folder, {'a.mp3': b'1'})
+            code, out, _ = run_cli(folder, '--report')
+            self.assertEqual(code, 0)
+            self.assertIn('Files: 1', out)
+
+    def test_ext_flag(self):
+        with tempfile.TemporaryDirectory() as folder:
+            make_folder(folder, {'a.flac': b'1'})
+            _, out, _ = run_cli(folder, '--ext', 'flac')
+            self.assertEqual(json.loads(out)['file_count'], 1)
+
+    def test_verify_clean_then_changed(self):
+        with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryDirectory() as saved_dir:
+            make_folder(folder, {'a.mp3': b'1'})
+            saved = Path(saved_dir) / 'm.json'
+            saved.write_text(run_cli(folder)[1])
+            code, out, _ = run_cli(folder, '--verify', saved)
+            self.assertEqual(code, 0)
+            self.assertIn('1 unchanged', out)
+            (Path(folder) / 'a.mp3').write_bytes(b'2')
+            (Path(folder) / 'b.mp3').write_bytes(b'3')
+            code, out, _ = run_cli(folder, '--verify', saved)
+            self.assertEqual(code, 1)
+            self.assertIn('Changed: a.mp3', out)
+            self.assertIn('Added: b.mp3', out)
+
+    def test_verify_with_bad_manifest_exits_2(self):
+        with tempfile.TemporaryDirectory() as folder:
+            bad = Path(folder) / 'bad.json'
+            bad.write_text('nope')
+            code, _, err = run_cli(folder, '--verify', bad)
+            self.assertEqual(code, 2)
+            self.assertIn('Cannot build manifest', err)
+
+    def test_missing_folder_exits_1(self):
+        with tempfile.TemporaryDirectory() as folder:
+            code, _, err = run_cli(Path(folder) / 'missing')
+            self.assertEqual(code, 1)
+            self.assertIn('existing directory', err)
+
+    def test_verify_and_report_are_exclusive(self):
+        with tempfile.TemporaryDirectory() as folder:
+            code, _, _ = run_cli(folder, '--report', '--verify', Path(folder) / 'x.json')
+            self.assertEqual(code, 2)
+
 
 if __name__ == '__main__':
     unittest.main()
