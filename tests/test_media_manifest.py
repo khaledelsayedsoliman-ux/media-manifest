@@ -204,3 +204,63 @@ class CliTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+class DuplicatesTests(unittest.TestCase):
+    def test_find_duplicates_groups_and_wasted_bytes(self):
+        rows = [
+            {'path': 'a.mp3', 'bytes': 100, 'sha256': 'x'},
+            {'path': 'b.mp3', 'bytes': 100, 'sha256': 'x'},
+            {'path': 'c.mp3', 'bytes': 50, 'sha256': 'y'},
+            {'path': 'd.mp3', 'bytes': 10, 'sha256': 'z'},
+            {'path': 'e.mp3', 'bytes': 10, 'sha256': 'z'},
+            {'path': 'f.mp3', 'bytes': 10, 'sha256': 'z'},
+        ]
+        groups = mm.find_duplicates({'files': rows})
+        self.assertEqual(len(groups), 2)
+        self.assertEqual(groups[0]['sha256'], 'x')
+        self.assertEqual(groups[0]['wasted'], 100)
+        self.assertEqual(groups[0]['paths'], ['a.mp3', 'b.mp3'])
+        self.assertEqual(groups[1]['sha256'], 'z')
+        self.assertEqual(groups[1]['wasted'], 20)
+        self.assertEqual(len(groups[1]['paths']), 3)
+
+    def test_find_duplicates_empty_when_all_unique(self):
+        rows = [{'path': 'a.mp3', 'bytes': 1, 'sha256': 'x'},
+                {'path': 'b.mp3', 'bytes': 1, 'sha256': 'y'}]
+        self.assertEqual(mm.find_duplicates({'files': rows}), [])
+
+    def test_format_dupes_empty(self):
+        self.assertEqual(mm.format_dupes([]), 'No duplicates found.')
+
+
+class DupesCliTests(unittest.TestCase):
+    def test_dupes_lists_identical_files_and_exits_1(self):
+        with tempfile.TemporaryDirectory() as folder:
+            make_folder(folder, {'a.mp3': b'same', 'b.mp3': b'same', 'c.mp3': b'diff'})
+            code, out, _ = run_cli(folder, '--dupes')
+            self.assertEqual(code, 1)
+            self.assertIn('1 duplicate set', out)
+            self.assertIn('a.mp3', out)
+            self.assertIn('b.mp3', out)
+            self.assertNotIn('c.mp3\n', out)
+
+    def test_dupes_clean_folder_exits_0(self):
+        with tempfile.TemporaryDirectory() as folder:
+            make_folder(folder, {'a.mp3': b'1', 'b.mp3': b'2'})
+            code, out, _ = run_cli(folder, '--dupes')
+            self.assertEqual(code, 0)
+            self.assertIn('No duplicates found.', out)
+
+    def test_dupes_reports_wasted_bytes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            make_folder(folder, {'a.mp4': b'x' * 2048, 'b.mp4': b'x' * 2048})
+            code, out, _ = run_cli(folder, '--dupes')
+            self.assertEqual(code, 1)
+            self.assertIn('2.0 KB wasted by duplicates', out)
+
+    def test_dupes_is_mutually_exclusive_with_verify(self):
+        with tempfile.TemporaryDirectory() as folder:
+            make_folder(folder, {'a.mp3': b'1'})
+            code, _, err = run_cli(folder, '--dupes', '--verify', 'm.json')
+            self.assertEqual(code, 2)
+            self.assertIn('not allowed with argument', err)
