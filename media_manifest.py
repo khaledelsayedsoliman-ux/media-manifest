@@ -9,7 +9,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-__version__ = '1.0.0'
+__version__ = '1.1.0'
 
 MEDIA_EXTENSIONS = {'.mp4', '.mov', '.webm', '.mp3', '.wav', '.png', '.jpg', '.jpeg'}
 
@@ -116,6 +116,47 @@ def format_diff(diff):
     return '\n'.join(lines)
 
 
+def find_duplicates(manifest):
+    """Group manifest files that share the same SHA-256 hash.
+
+    Returns a list of sets, one per duplicated hash, each a dict with the
+    hash, the file size, the sorted member paths and the bytes wasted by
+    keeping the extra copies. Sets are ordered by wasted bytes, largest first.
+    """
+    by_hash = {}
+    for row in manifest['files']:
+        by_hash.setdefault(row['sha256'], []).append(row)
+    groups = []
+    for digest, rows in by_hash.items():
+        if len(rows) < 2:
+            continue
+        size = rows[0]['bytes']
+        paths = sorted(row['path'] for row in rows)
+        groups.append({'sha256': digest, 'bytes': size, 'paths': paths,
+                       'wasted': size * (len(paths) - 1)})
+    groups.sort(key=lambda g: (-g['wasted'], g['paths']))
+    return groups
+
+
+def format_dupes(groups):
+    """Return a human-readable summary of duplicate sets."""
+    extra = sum(len(g['paths']) - 1 for g in groups)
+    wasted = sum(g['wasted'] for g in groups)
+    if not groups:
+        return 'No duplicates found.'
+    noun_set = 'set' if len(groups) == 1 else 'sets'
+    noun_copy = 'copy' if extra == 1 else 'copies'
+    lines = [f"{len(groups)} duplicate {noun_set}, {extra} extra {noun_copy}, "
+             f"{format_size(wasted)} wasted by duplicates"]
+    for g in groups:
+        lines.append('')
+        lines.append(f"  {g['sha256'][:12]}…  {format_size(g['bytes'])} each, "
+                     f"{len(g['paths'])} copies")
+        for path in g['paths']:
+            lines.append(f"    {path}")
+    return '\n'.join(lines)
+
+
 def make_parser():
     parser = argparse.ArgumentParser(prog='media_manifest', description=__doc__.splitlines()[0])
     parser.add_argument('folder', type=Path, help='folder with media files')
@@ -126,6 +167,8 @@ def make_parser():
                       help='compare the folder with a saved manifest; exit 1 if anything differs')
     mode.add_argument('--report', action='store_true',
                       help='print a short human-readable summary instead of JSON')
+    mode.add_argument('--dupes', action='store_true',
+                      help='list files with identical content; exit 1 if any duplicates exist')
     parser.add_argument('--version', action='version', version=f'media_manifest {__version__}')
     return parser
 
@@ -141,6 +184,10 @@ def main(argv=None):
             return 0 if not (diff['added'] or diff['removed'] or diff['changed']) else 1
     except (ValueError, OSError) as error:
         parser.exit(2 if args.verify else 1, f'Cannot build manifest: {error}\n')
+    if args.dupes:
+        groups = find_duplicates(current)
+        print(format_dupes(groups))
+        return 1 if groups else 0
     if args.report:
         print(format_report(current))
     else:
