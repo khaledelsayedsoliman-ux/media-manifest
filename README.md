@@ -12,6 +12,7 @@ No third-party packages, no network calls, and your files are never modified. Py
 python media_manifest.py ./media > manifest.json      # build a manifest
 python media_manifest.py ./media --verify manifest.json   # check it later
 python media_manifest.py ./media --report             # human-readable summary
+python media_manifest.py ./media --dupes              # list identical files (exit 1 if any)
 python -m unittest discover -s tests -v               # run the tests
 ```
 
